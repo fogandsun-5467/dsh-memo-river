@@ -88,7 +88,7 @@ export async function reimportOrphans(
         tags,
         title,
         date,
-        bucket: workspace.paths.diaryName,
+        bucket: workspace.paths.bucket,
         newTagReason: `孤儿重灌（${opts.reason}）：原日记行在进程边界被 WAL 回卷静默删除，恢复原 Tag 词汇`,
         toolName: 'reimport-orphans',
         preamble: `孤儿重灌 ${opts.reason} ${name}`,
