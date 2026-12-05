@@ -31,6 +31,17 @@ export const BLOCK_CLOSE = '⟨/memo-river⟩'
  */
 export const EXCERPT_CHARS = 800
 
+/**
+ * 工具规矩行（2026-12-05，用户口径「B」：一句话，一个文件）。
+ *
+ * 为什么放块尾：注入块出现在模型**刚看完记忆、正要动手**的位置——同一句话放这里，
+ * 比放 systemPrompt 更贴近动作时刻（系统提示在上下文开头，等到真要查库时早忘了）。
+ * 为什么常开而不挂 methodContract：methodContract 是作者的 A/B 实验开关（缺省 false，
+ * 关掉时输出逐字节等于改动前）；这一行是运行期安全规则，不属于实验变量。
+ * 成本：每次注入约 15 token。
+ */
+export const TOOL_RULE_LINE = '· 记忆只用 memo_* 工具读写，不要直连数据库。'
+
 const f3 = (x: number): string => (Number.isFinite(x) ? x.toFixed(3) : 'n/a')
 
 /** 奖励串：只呈现原生真正发放的那一项（anchor 与 topology 分离，§2.3）。 */
@@ -134,6 +145,10 @@ export function renderInjection(
         '需要某条的完整论证与精确数字时，用 memo_read 按 D 号取全文（注入块只给摘要）。',
     )
   }
+
+  /* 工具规矩行：常开（见 TOOL_RULE_LINE 注释）。放在未注入说明之后、块尾之前，
+   * 既能被模型读到，又不打乱正文与元数据的既有顺序。 */
+  lines.push(TOOL_RULE_LINE)
 
   lines.push(BLOCK_CLOSE)
   return lines.join('\n')
