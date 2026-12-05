@@ -67,6 +67,16 @@ export async function reimportOrphans(
   workspace: WorkspaceRuntime,
   opts: { reason: string; maxFiles?: number; log?: (level: 'info' | 'warn', message: string) => void },
 ): Promise<ReimportOutcome> {
+  /* 整段持工作区串行闸：writeDiaryCore 自己会入闸（同上下文重入直通），但**写完之后的统计读**
+   * （store.files()）若留在闸外，会撞上重灌触发的原生 AsyncTask（artifact 重建）→ store-busy 护栏
+   * （2026-12-05 VDS 实测：写成功、却在最后一行统计时抛 store-busy，整段被记成 startup-orphan-scan-failed）。 */
+  return workspace.withDb(() => reimportOrphansLocked(workspace, opts))
+}
+
+async function reimportOrphansLocked(
+  workspace: WorkspaceRuntime,
+  opts: { reason: string; maxFiles?: number; log?: (level: 'info' | 'warn', message: string) => void },
+): Promise<ReimportOutcome> {
   const maxFiles = Math.max(1, opts.maxFiles ?? 50)
   const scan = scanOrphans(workspace)
   const outcome: ReimportOutcome = {
