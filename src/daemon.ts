@@ -59,12 +59,9 @@ export class WorkspaceDaemon {
    *  保守起见只告警不阻断——真实删除（memo_discard 后 memo_merge 退役）由
    *  当轮 mergeCandidates 上下文佐证，人工判读。 */
   private lastFilesCount: number | null = null
-  /** 2026-12-05：本进程自动重灌次数。配额 1 次/进程/桶——回卷是事故不是常态，
-   *  第二次还降说明根因没修（内核缺 keepalive），继续写只会反复覆盖同一批行。 */
+  /** 2026-12-05：本进程自动重灌次数（只用于日志/观测，不设上限——报警即写）。 */
   private autoReimports = 0
-  /** 2026-12-05：上一轮结束时的退役计数快照。
-   *  必须用「上一轮末」而不是「本轮首」：memo_merge 的退役发生**两轮之间**，
-   *  用本轮首的计数会把这次合法下降误判成回卷。 */
+  /** 2026-12-05：上一轮结束时的退役计数快照（只进日志，不再作闸门）。 */
   private lastRetiredCount = 0
   private timer: (() => void) | null = null
   private running = false
@@ -184,17 +181,19 @@ export class WorkspaceDaemon {
           appendFileSync(workspace.paths.healthLogPath, `[${new Date(at).toISOString()}] ROLLBACK-TRIPWIRE files=${droppedFrom}→${report.counts.files}\n`)
         } catch { /* 静默 */ }
 
-        /* 自动重灌（配额 1 次/进程/桶）：只在本轮**没有退役**时动手。
-         * 退役 = memo_merge 归档删行，会合法降 files；此时重灌会把刚退役的篇从 dailynote 复活。 */
+        /* 自动重灌：**报警即写**（2026-12-05 用户裁决）。
+         *
+         * 原先加了「本轮有退役就只告警」的闸门，依据是「memo_merge 会合法降 files」——
+         * 实测这条不成立：合并把源篇 .md **移出 dailynote 进 archive/**（tools.ts 归档段），
+         * 它根本不会出现在孤儿扫描里，重灌也就复活不了它。闸门防的是不存在的场景，已删除。
+         * 单次配额（1 次/进程）同撤：第二次还报警，说明上一次没补成，正该再补。
+         * 出问题时的止损开关是配置 maintenance.autoReimport=false。 */
         const retiredThisRound = workspace.retiredCount - this.lastRetiredCount
         if (!this.options.config.maintenance.autoReimport) {
           log('info', 'guardian-rollback-reimport skipped=disabled')
-        } else if (retiredThisRound > 0) {
-          log('info', `guardian-rollback-reimport skipped=retired-this-round n=${retiredThisRound}`)
-        } else if (this.autoReimports >= 1) {
-          log('warn', 'guardian-rollback-reimport skipped=already-ran-once（本进程已自动重灌 1 次，后续需人工）')
         } else {
           this.autoReimports += 1
+          if (retiredThisRound > 0) log('info', `guardian-rollback-reimport note=retired-this-round n=${retiredThisRound}（照样补：合并已把原件移出 dailynote）`)
           const rep = await reimportOrphans(workspace, { reason: 'tripwire', log })
           log(
             rep.written > 0 ? 'warn' : 'info',

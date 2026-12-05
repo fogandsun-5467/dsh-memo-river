@@ -100,6 +100,16 @@ export class KnowledgeStore {
     }
   }
 
+  /** 关闭前强制落盘：把 WAL 全量合并回主库并截断（TRUNCATE）。
+   *  为什么必须做：丢行事故丢的是「已提交但还在 -wal 里」的行——重启这个动作本身
+   *  会从另一个连接视角把 -wal 重置，未落到主文件的行就没了。写完立刻 checkpoint
+   *  才是把数据钉在盘上。返回一行诊断（busy/log/checkpointed 帧数）。 */
+  checkpoint(): string {
+    this.#guardCheck()
+    const rows = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').all() as Array<Record<string, unknown>>
+    return JSON.stringify(rows[0] ?? {})
+  }
+
   /* ────────────── SIGBUS 安全闸（2026-09-28 崩因修复） ──────────────
    *
    * 崩因：node 内嵌 sqlite 与 rust-vexus-lite 内嵌 rusqlite 是两份独立编译的 sqlite

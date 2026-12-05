@@ -263,6 +263,8 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
   /* ────────── ④ 守护循环 + 草稿收集 ────────── */
 
   const daemons = new Map<string, WorkspaceDaemon>()
+  /** 本挂载代见过的活工作区（关闭前修复用：只修真正在用的桶）。 */
+  const liveWorkspaces = new Map<string, WorkspaceRuntime>()
 
   /**
    * 守护定时器必须随 fiber 收口。
@@ -277,7 +279,53 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
    * §1 不变量 6「静默即不可接受」：泄漏的循环是**重复且难察觉**的写，必须收口。
    */
   ctx.effect(
-    () => () => {
+    () => async () => {
+      /* ────── 关闭前修复（2026-12-05 用户裁决：写入要发生在「重启这个动作」之前）──────
+       *
+       * 为什么必须在退出阶段做：「重启」本身会从另一个连接视角重置 -wal，把**已提交但
+       * 还没落到主文件**的行卷走——重启后再补是事后抢救，先写 + 立刻 checkpoint 才是
+       * 把数据钉在盘上。顺序：先落盘（保住已有行）→ 有孤儿就补写 → 再落盘（把补的行推下去）。
+       *
+       * 预算：DSH 的关闭等待上限 5s（PROCESS_SHUTDOWN_TIMEOUT_MS），这里自留 3.5s；
+       * 到点只落盘、不补写，绝不拖住进程退出。失败一律只记日志。 */
+      const tShutdown = Date.now()
+      const deadline = tShutdown + 3500
+      for (const ws of liveWorkspaces.values()) {
+        try {
+          try {
+            log('info', `shutdown-checkpoint-before bucket=${ws.paths.bucket} ${ws.store.checkpoint()}`)
+          } catch (e) {
+            log('warn', `shutdown-checkpoint-before-failed bucket=${ws.paths.bucket}: ${String((e as Error)?.message ?? e)}`)
+          }
+          if (!config.maintenance.autoReimport) continue
+          const scan = scanOrphans(ws)
+          log('info', `shutdown-orphan-scan bucket=${ws.paths.bucket} dailynote=${scan.dailynote} db=${scan.known} orphans=${scan.orphans.length}`)
+          if (scan.orphans.length > 0) {
+            const rep = await reimportOrphans(ws, { reason: 'shutdown', maxFiles: 3, deadline, log })
+            log(
+              'warn',
+              `shutdown-orphan-reimport files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length} stopped=${rep.stopped ?? '-'}`,
+            )
+            try {
+              appendFileSync(
+                ws.paths.healthLogPath,
+                `[${new Date().toISOString()}] REIMPORT-SHUTDOWN files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length} stopped=${rep.stopped ?? '-'}\n`,
+              )
+            } catch {
+              /* 静默 */
+            }
+          }
+          try {
+            log('info', `shutdown-checkpoint-after bucket=${ws.paths.bucket} ${ws.store.checkpoint()} elapsedMs=${Date.now() - tShutdown}`)
+          } catch (e) {
+            log('warn', `shutdown-checkpoint-after-failed bucket=${ws.paths.bucket}: ${String((e as Error)?.message ?? e)}`)
+          }
+        } catch (e) {
+          log('warn', `shutdown-repair-failed bucket=${ws.paths.bucket}: ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+      liveWorkspaces.clear()
+      /* 之后照旧停守护、归还引用（原逻辑不动）。 */
       for (const daemon of daemons.values()) {
         try {
           daemon.stop()
@@ -297,7 +345,7 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
       }
       heldWorkspaceKeys.clear()
     },
-    'memo-river: guardian timers',
+    'memo-river: shutdown repair + guardian timers',
   )
 
   /* 票14：本挂载代 retain 过的桶键（收口时逐个 release，与 daemons Map 同生命周期）。 */
@@ -305,6 +353,7 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
 
   const daemonFor = (workspace: WorkspaceRuntime): WorkspaceDaemon => {
     const key = workspace.paths.hash
+    liveWorkspaces.set(key, workspace)
     const existing = daemons.get(key)
     if (existing) return existing
     retainWorkspace(key)

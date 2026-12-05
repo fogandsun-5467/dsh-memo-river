@@ -57,6 +57,8 @@ export interface ReimportOutcome {
   truncated: number
   /** 重灌成功后归档的原始 .md 篇数（避免同一篇在下次启动被再判孤儿）。 */
   archived: number
+  /** 因到达 deadline 提前收手时的标记（'deadline'）；正常跑完为 undefined。 */
+  stopped?: string
 }
 
 /**
@@ -65,7 +67,7 @@ export interface ReimportOutcome {
  */
 export async function reimportOrphans(
   workspace: WorkspaceRuntime,
-  opts: { reason: string; maxFiles?: number; log?: (level: 'info' | 'warn', message: string) => void },
+  opts: { reason: string; maxFiles?: number; deadline?: number; log?: (level: 'info' | 'warn', message: string) => void },
 ): Promise<ReimportOutcome> {
   /* 整段持工作区串行闸：writeDiaryCore 自己会入闸（同上下文重入直通），但**写完之后的统计读**
    * （store.files()）若留在闸外，会撞上重灌触发的原生 AsyncTask（artifact 重建）→ store-busy 护栏
@@ -91,6 +93,12 @@ async function reimportOrphansLocked(
   if (scan.orphans.length === 0) return outcome
 
   for (const name of scan.orphans.slice(0, maxFiles)) {
+    /* 关闭路径的硬预算：进程退出等待只有 5s，到点必须收手（已写的由 checkpoint 钉住）。 */
+    if (opts.deadline !== undefined && Date.now() > opts.deadline) {
+      outcome.stopped = 'deadline'
+      opts.log?.('warn', `reimport ${opts.reason} stopped=deadline（预算用尽，剩余 ${scan.orphans.length - outcome.written - outcome.rejected.length} 篇留给启动扫描）`)
+      break
+    }
     try {
       const content = readFileSync(join(scan.bucketDir, name), 'utf8')
       const tags = parseTagLine(content)
