@@ -172,14 +172,41 @@ export class WorkspaceDaemon {
       }
       for (const w of report.warnings) log('warn', `guardian-health: ${w}`)
 
-      /* ③b BUG-0930 回卷 tripwire：files 行数净下降 → 高声告警（WAL 回卷/静默删行信号）。 */
+      /* ③b BUG-0930 回卷 tripwire：files 行数净下降 → 高声告警（WAL 回卷/静默删行信号）。
+       * 2026-12-05 起：告警之外自动重灌一次（窗口 = 下一次重启之前）。 */
       if (this.lastFilesCount !== null && report.counts.files < this.lastFilesCount) {
-        log('warn', `guardian-rollback-tripwire: files ${this.lastFilesCount}→${report.counts.files} 净下降（本轮无删除操作时=WAL 回卷信号，检查最近进程重启与 -wal 状态）`)
+        const droppedFrom = this.lastFilesCount
+        log('warn', `guardian-rollback-tripwire: files ${droppedFrom}→${report.counts.files} 净下降（本轮无删除操作时=WAL 回卷信号，检查最近进程重启与 -wal 状态）`)
         try {
-          appendFileSync(workspace.paths.healthLogPath, `[${new Date(at).toISOString()}] ROLLBACK-TRIPWIRE files=${this.lastFilesCount}→${report.counts.files}\n`)
+          appendFileSync(workspace.paths.healthLogPath, `[${new Date(at).toISOString()}] ROLLBACK-TRIPWIRE files=${droppedFrom}→${report.counts.files}\n`)
         } catch { /* 静默 */ }
+
+        /* 自动重灌（配额 1 次/进程/桶）：只在本轮**没有退役**时动手。
+         * 退役 = memo_merge 归档删行，会合法降 files；此时重灌会把刚退役的篇从 dailynote 复活。 */
+        const retiredThisRound = workspace.retiredCount - retiredBefore
+        if (!this.options.config.maintenance.autoReimport) {
+          log('info', 'guardian-rollback-reimport skipped=disabled')
+        } else if (retiredThisRound > 0) {
+          log('info', `guardian-rollback-reimport skipped=retired-this-round n=${retiredThisRound}`)
+        } else if (this.autoReimports >= 1) {
+          log('warn', 'guardian-rollback-reimport skipped=already-ran-once（本进程已自动重灌 1 次，后续需人工）')
+        } else {
+          this.autoReimports += 1
+          const rep = await reimportOrphans(workspace, { reason: 'tripwire', log })
+          log(
+            rep.written > 0 ? 'warn' : 'info',
+            `guardian-rollback-reimport files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length} dailynote=${rep.scanned.dailynote} orphans=${rep.scanned.orphans.length}`,
+          )
+          try {
+            appendFileSync(
+              workspace.paths.healthLogPath,
+              `[${new Date(at).toISOString()}] ROLLBACK-REIMPORT files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length} orphans=${rep.scanned.orphans.length}\n`,
+            )
+          } catch { /* 静默 */ }
+        }
       }
-      this.lastFilesCount = report.counts.files
+      /* 重灌后以磁盘真值刷新基线：否则本轮记的旧值会让下一轮再报一次假下降。 */
+      this.lastFilesCount = workspace.store.files().length
 
       /* ③ 草稿落盘（等确认，不自动入库） */
       if (this.options.config.maintenance.drafts) {

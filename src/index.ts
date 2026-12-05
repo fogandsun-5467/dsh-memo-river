@@ -20,7 +20,8 @@ import { applyPresetTuning, handleActiveProbe, handleTuningApi, serveTuningPanel
 import { installTools } from './tools.js'
 import { acquireWorkspace, releaseWorkspace, retainWorkspace, type WorkspaceRuntime } from './workspace.js'
 import { join } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { appendFileSync, mkdirSync } from 'node:fs'
+import { reimportOrphans, scanOrphans } from './reimport.js'
 
 export const name = '@dsh-external/dsh-memo-river'
 export const inject = ['llm', 'systemPrompt', 'tools', 'webServer']
@@ -472,6 +473,38 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
     }
   })
 
+  /* ────────── ④b 启动孤儿扫描（2026-12-05，BUG-0930 自动重灌的一半） ──────────
+   * WAL 回卷发生在**进程边界**：只有重启后、库内 rows 比 dailynote 少时才看得见。
+   * 所以启动就扫一次，有孤儿立即重灌——这是「重启之前写一次」的落地形态。
+   * 不阻塞启动（fire-and-forget）：失败只记日志，绝不让插件半死。 */
+  const startupScanned = new Set<string>()
+  const startupOrphanCheck = async (workspace: WorkspaceRuntime): Promise<void> => {
+    const key = workspace.paths.hash
+    if (!config.maintenance.startupReimport || startupScanned.has(key)) return
+    startupScanned.add(key)
+    try {
+      const scan = scanOrphans(workspace)
+      log(
+        'info',
+        `startup-orphan-scan bucket=${workspace.paths.bucket} dailynote=${scan.dailynote} db=${scan.known} orphans=${scan.orphans.length}`,
+      )
+      if (scan.orphans.length === 0) return
+      const rep = await reimportOrphans(workspace, { reason: 'startup', log })
+      log(
+        'warn',
+        `startup-orphan-reimport files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length}`,
+      )
+      try {
+        appendFileSync(
+          workspace.paths.healthLogPath,
+          `[${new Date().toISOString()}] REIMPORT-STARTUP files=${rep.filesBefore}→${rep.filesAfter} written=${rep.written} rejected=${rep.rejected.length}\n`,
+        )
+      } catch { /* 静默 */ }
+    } catch (e) {
+      log('warn', `startup-orphan-scan-failed: ${String((e as Error)?.message ?? e)}`)
+    }
+  }
+
   /* ────────── ⑤ 启动自检（静默即不可接受：§1 不变量 6） ────────── */
 
   try {
@@ -484,6 +517,8 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
         `embedSource=${workspace.resolved.source} dim=${workspace.resolved.dimension} ` +
         `corpus=${JSON.stringify(report.counts)} components=${report.components} warnings=${report.warnings.length}`,
     )
+    /* 先扫孤儿再起守护：重灌只在启动这一瞬间做一次，守护轮只做兜底。 */
+    void startupOrphanCheck(workspace)
     daemonFor(workspace)
   } catch (e) {
     log('error', `plugin-startup-failed: ${String((e as Error)?.stack ?? e)}`)
