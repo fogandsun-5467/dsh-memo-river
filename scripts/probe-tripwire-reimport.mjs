@@ -94,19 +94,21 @@ try {
   check(m3.reimport === m2.reimport, 'P3 不重复重灌', `reimport=${m3.reimport}（期望仍为 ${m2.reimport}）`)
   check(filesCount() === base, 'P3b 行数不再变化', `files=${filesCount()}`)
 
-  // P4 合法退役轮：noteDiaryRetired + 删行 → 只告警
+  /* P4 退役场景**也照补**（2026-12-05 用户裁决：报警即写，取消「退役不补」闸门）。
+   * 依据：memo_merge 把源篇 .md 移出 dailynote 进 archive/，它不会出现在孤儿扫描里，
+   * 所以「重灌会复活已合并条目」这个担心在本实现下不成立。 */
   const rowC = ws.store.files().find((f) => f.id !== target.id)
+  const beforeP4 = filesCount()
   ws.noteDiaryRetired(1)
   ws.store.run('DELETE FROM chunks WHERE file_id = ?', rowC.id)
   ws.store.run('DELETE FROM file_tags WHERE file_id = ?', rowC.id)
   ws.store.run('DELETE FROM files WHERE id = ?', rowC.id)
-  const afterRetire = filesCount()
   await daemon.runOnce()
   const m4 = mark('p4')
   check(m4.tripwire > m2.tripwire, 'P4a 退役也被告警', `tripwire=${m4.tripwire}`)
-  check(m4.reimport === m2.reimport, 'P4b 退役不重灌', `reimport=${m4.reimport}（期望仍为 ${m2.reimport}）`)
-  check(filesCount() === afterRetire, 'P4c files 保持下降后值', `files=${filesCount()}（期望 ${afterRetire}）`)
-  check(/skipped=retired-this-round/.test(logs.join('\n')), 'P4d 日志写明跳过原因', 'skipped=retired-this-round')
+  check(m4.reimport > m2.reimport, 'P4b 退役也照补', `reimport=${m2.reimport}→${m4.reimport}`)
+  check(filesCount() === beforeP4, 'P4c 行数恢复', `files=${filesCount()}（期望 ${beforeP4}）`)
+  check(/note=retired-this-round/.test(logs.join('\n')), 'P4d 日志注明退役但仍补', 'note=retired-this-round')
 } catch (e) {
   console.error('EXCEPTION', e?.stack ?? e)
   fails += 1
