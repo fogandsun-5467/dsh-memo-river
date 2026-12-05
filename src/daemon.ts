@@ -62,6 +62,10 @@ export class WorkspaceDaemon {
   /** 2026-12-05：本进程自动重灌次数。配额 1 次/进程/桶——回卷是事故不是常态，
    *  第二次还降说明根因没修（内核缺 keepalive），继续写只会反复覆盖同一批行。 */
   private autoReimports = 0
+  /** 2026-12-05：上一轮结束时的退役计数快照。
+   *  必须用「上一轮末」而不是「本轮首」：memo_merge 的退役发生**两轮之间**，
+   *  用本轮首的计数会把这次合法下降误判成回卷。 */
+  private lastRetiredCount = 0
   private timer: (() => void) | null = null
   private running = false
 
@@ -115,8 +119,7 @@ export class WorkspaceDaemon {
     let error: string | null = null
     let draftsWritten = 0
     let draftPrecheck: PrecheckSummary | null = null
-    /* 2026-12-05：本轮开始时的退役计数基线（判「这一轮的净下降是不是合法的」）。 */
-    const retiredBefore = workspace.retiredCount
+
 
     try {
       /* ① 资产重建 */
@@ -183,7 +186,7 @@ export class WorkspaceDaemon {
 
         /* 自动重灌（配额 1 次/进程/桶）：只在本轮**没有退役**时动手。
          * 退役 = memo_merge 归档删行，会合法降 files；此时重灌会把刚退役的篇从 dailynote 复活。 */
-        const retiredThisRound = workspace.retiredCount - retiredBefore
+        const retiredThisRound = workspace.retiredCount - this.lastRetiredCount
         if (!this.options.config.maintenance.autoReimport) {
           log('info', 'guardian-rollback-reimport skipped=disabled')
         } else if (retiredThisRound > 0) {
@@ -207,6 +210,7 @@ export class WorkspaceDaemon {
       }
       /* 重灌后以磁盘真值刷新基线：否则本轮记的旧值会让下一轮再报一次假下降。 */
       this.lastFilesCount = workspace.store.files().length
+      this.lastRetiredCount = workspace.retiredCount
 
       /* ③ 草稿落盘（等确认，不自动入库） */
       if (this.options.config.maintenance.drafts) {

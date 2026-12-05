@@ -15,8 +15,8 @@
  *   · 上限 maxFiles（缺省 50）——异常大桶不因为一次配置错误把整桶重灌；
  *   · 是否该跑、跑几次由调用方决定（daemon 每进程只允许 1 次），本模块不自作主张。
  */
-import { readFileSync, readdirSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { parseTagLine } from './drafts.js'
 import { writeDiaryCore } from './tools.js'
 import type { WorkspaceRuntime } from './workspace.js'
@@ -55,6 +55,8 @@ export interface ReimportOutcome {
   filesAfter: number
   /** 因 maxFiles 截断而未处理的孤儿数（0 = 全部处理）。 */
   truncated: number
+  /** 重灌成功后归档的原始 .md 篇数（避免同一篇在下次启动被再判孤儿）。 */
+  archived: number
 }
 
 /**
@@ -74,6 +76,7 @@ export async function reimportOrphans(
     filesBefore: scan.known,
     filesAfter: scan.known,
     truncated: Math.max(0, scan.orphans.length - maxFiles),
+    archived: 0,
   }
   if (scan.orphans.length === 0) return outcome
 
@@ -96,6 +99,20 @@ export async function reimportOrphans(
       if (res.status === 'written') {
         outcome.written += 1
         opts.log?.('info', `reimport ${opts.reason} ✅ ${name} chunkId=${res.chunkId}`)
+        /* 写入按新文件名落盘（date-时间戳-slug），原始 .md 仍是「无行孤儿」——
+         * 不归档它，下次启动扫描会再判一次孤老（内容重复会被去重闸门拒掉，只剩噪声，
+         * 严重时每轮都试写一次）。归档到 <root>/archive/，人可读、不删除。 */
+        const originalPath = join(scan.bucketDir, name)
+        if (res.filePath && resolve(res.filePath) !== resolve(originalPath)) {
+          try {
+            const archiveDir = join(workspace.paths.root, 'archive')
+            mkdirSync(archiveDir, { recursive: true })
+            renameSync(originalPath, join(archiveDir, name))
+            outcome.archived += 1
+          } catch (e) {
+            opts.log?.('warn', `reimport ${opts.reason} 归档原始件失败 ${name}: ${String((e as Error)?.message ?? e)}`)
+          }
+        }
       } else {
         outcome.rejected.push({ name, reason: res.report.split('\n')[0] ?? '' })
         opts.log?.('warn', `reimport ${opts.reason} ❌ ${name}: ${outcome.rejected[outcome.rejected.length - 1].reason}`)
