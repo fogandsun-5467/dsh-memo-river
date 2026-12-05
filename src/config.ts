@@ -213,6 +213,13 @@ export interface MaintenanceConfig {
   maxBackoff: number
   /** turn-stopping 时产出候选草稿（不落库）。 */
   drafts: boolean
+  /**
+   * BUG-0930 自动重灌（2026-12-05）：守护轮 tripwire 命中（files 净下降）且**本轮无退役**时，
+   * 把 dailynote 里的孤儿 .md 自动写回库一次。缺省开——这条链路失效的代价是静默丢记忆。
+   */
+  autoReimport: boolean
+  /** 启动自检时也扫一次孤儿并重灌（WAL 回卷发生在进程边界，只有重启后才可见）。 */
+  startupReimport: boolean
   /** 合并候选检测（票 04，守护循环每轮跑；参数定标见 DESIGN §7.1.3）。 */
   consolidation: {
     enabled: boolean
@@ -498,6 +505,8 @@ export const Config: z<Config> = z.object({
       enabled: z.boolean().default(true),
       maxBackoff: z.number().min(1).default(8),
       drafts: z.boolean().default(true),
+      autoReimport: z.boolean().default(true),
+      startupReimport: z.boolean().default(true),
       consolidation: z
         .object({
           enabled: z.boolean().default(true),

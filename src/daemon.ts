@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { Config } from './config.js'
 import { candidateReportPath, writeCandidateReport } from './consolidation.js'
 import { precheckDrafts, SECTION_RECALLED, SECTION_SUGGESTED, type PrecheckSummary } from './drafts.js'
+import { reimportOrphans } from './reimport.js'
 import { formatHealth, healthReport } from './health.js'
 import { excerpt } from './render.js'
 import type { PendingDraft } from './session.js'
@@ -58,6 +59,9 @@ export class WorkspaceDaemon {
    *  保守起见只告警不阻断——真实删除（memo_discard 后 memo_merge 退役）由
    *  当轮 mergeCandidates 上下文佐证，人工判读。 */
   private lastFilesCount: number | null = null
+  /** 2026-12-05：本进程自动重灌次数。配额 1 次/进程/桶——回卷是事故不是常态，
+   *  第二次还降说明根因没修（内核缺 keepalive），继续写只会反复覆盖同一批行。 */
+  private autoReimports = 0
   private timer: (() => void) | null = null
   private running = false
 
@@ -111,6 +115,8 @@ export class WorkspaceDaemon {
     let error: string | null = null
     let draftsWritten = 0
     let draftPrecheck: PrecheckSummary | null = null
+    /* 2026-12-05：本轮开始时的退役计数基线（判「这一轮的净下降是不是合法的」）。 */
+    const retiredBefore = workspace.retiredCount
 
     try {
       /* ① 资产重建 */

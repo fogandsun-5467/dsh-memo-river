@@ -1903,6 +1903,9 @@ export function installTools(
           /* G3：归档退役会留下取代关系的悬挂行（源篇或继任篇已删）。本表读取时 JOIN files
            * 已能自动过滤悬挂行，这里顺手清掉——不然误标/解除时报的 D 编号会对不上。 */
           workspace.store.pruneSupersessions()
+          /* 2026-12-05：退役即计账——守护轮 tripwire 用它区分「合法删除/合并」与「WAL 回卷」；
+           * 有退役记录时只告警不自动重灌（否则会把刚退役的篇从 dailynote 复活）。 */
+          if (retired.length > 0) workspace.noteDiaryRetired(retired.length)
           if (retired.length > 0) {
             const ledger = readUsageLedger(workspace.store)
             for (const f of retired) ledger.delete(f.id)

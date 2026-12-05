@@ -109,6 +109,23 @@ export class WorkspaceRuntime {
     return run
   }
 
+  /* ────────── 退役计数（2026-12-05 自动重灌的合法性判据） ──────────
+   *
+   * tripwire 只看得见「files 行数净下降」，分不清 WAL 回卷与用户主动删除/合并。
+   * memo_merge 的归档退役是进程内唯一删 `files` 行的路径（tools.ts ⑥ 段），退役完
+   * 调一次 noteDiaryRetired(n)：守护轮据此判定「这一轮的下降是合法的」，不自动重灌
+   * ——否则重灌会把用户刚退役的条目从 dailynote 原样复活。 */
+  private retiredDiaries = 0
+
+  noteDiaryRetired(n = 1): void {
+    this.retiredDiaries += n
+  }
+
+  /** 本进程内已退役（库内行级删除）的日记篇数，只增不减。 */
+  get retiredCount(): number {
+    return this.retiredDiaries
+  }
+
   /** store 护栏检查：native AsyncTask 在飞时拒绝一切 store 访问（见类头注释③）。 */
   private assertStoreIdle(): void {
     if (this.engine.nativeBusy > 0) {
