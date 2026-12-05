@@ -20,7 +20,7 @@ import { applyPresetTuning, handleActiveProbe, handleTuningApi, serveTuningPanel
 import { installTools } from './tools.js'
 import { acquireWorkspace, releaseWorkspace, retainWorkspace, type WorkspaceRuntime } from './workspace.js'
 import { join } from 'node:path'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { reimportOrphans, scanOrphans } from './reimport.js'
 
 export const name = '@dsh-external/dsh-memo-river'
@@ -554,6 +554,35 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
     }
   }
 
+  /** 启动时遍历 $DSH_HOME/memo-river 下所有桶，逐个扫孤儿并按需重灌。
+   *  只碰「有 dailynote 且库内对不上」的桶；预算 20s、最多 8 个桶，失败逐个记日志。 */
+  const sweepAllBuckets = async (): Promise<void> => {
+    if (!config.maintenance.startupReimport) return
+    const root = join(dshHome(), 'memo-river')
+    let dirs: string[] = []
+    try {
+      dirs = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+    } catch {
+      return
+    }
+    const deadline = Date.now() + 20_000
+    for (const hash of dirs.slice(0, 8)) {
+      if (Date.now() > deadline) { log('warn', 'startup-sweep stopped=deadline'); return }
+      try {
+        const dir = join(root, hash)
+        if (!existsSync(join(dir, 'knowledge_base.sqlite'))) continue
+        let cwd = ''
+        try { cwd = String((JSON.parse(readFileSync(join(dir, 'workspace.json'), 'utf8')) as { cwd?: string }).cwd ?? '') } catch { continue }
+        if (!cwd || !existsSync(cwd)) continue
+        const ws = acquireWorkspace(cwd, config)
+        if (startupScanned.has(ws.paths.hash)) continue
+        await startupOrphanCheck(ws)
+      } catch (e) {
+        log('warn', `startup-sweep bucket=${hash} failed: ${String((e as Error)?.message ?? e)}`)
+      }
+    }
+  }
+
   /* ────────── ⑤ 启动自检（静默即不可接受：§1 不变量 6） ────────── */
 
   try {
@@ -568,6 +597,11 @@ export function apply(ctx: AppContext, config: MemoRiverConfig): void {
     )
     /* 先扫孤儿再起守护：重灌只在启动这一瞬间做一次，守护轮只做兜底。 */
     void startupOrphanCheck(workspace)
+    /* 2026-12-05 真机实测补丁：只扫 process.cwd() 的桶会漏掉真正的桶——
+     * dsh-web 以 /vol1/@appcenter/Harness 为 cwd 启动，而用户会话的桶按会话 cwd
+     * （如 /vol2/1000/deepseek/dsh）哈希。实测那一跑扫的是空桶（dailynote=0），
+     * 用户桶 6 篇文件 1 条记录照旧。故启动时把所有有 dailynote 的桶都扫一遍。 */
+    void sweepAllBuckets()
     daemonFor(workspace)
   } catch (e) {
     log('error', `plugin-startup-failed: ${String((e as Error)?.stack ?? e)}`)
